@@ -640,3 +640,102 @@ pub async fn playlist_deduplicate(playlist: &str, dry_run: bool) -> Response {
     })
     .await
 }
+
+pub async fn playlist_export(playlist: String, format: String) -> Response {
+    let format = format.to_lowercase();
+    if format != "json" && format != "csv" {
+        return Response::err(
+            400,
+            format!("Unsupported export format '{}'. Use 'json' or 'csv'.", format),
+            ErrorKind::Validation,
+        );
+    }
+
+    with_client(|client| async move {
+        let id = match resolve_playlist_id_async(&client, &playlist).await {
+            Ok(id) => id,
+            Err(resp) => return resp,
+        };
+
+        let mut tracks = Vec::new();
+        let mut offset = 0u32;
+        let limit = 100u8;
+
+        loop {
+            match get_playlist_items::get_playlist_items(
+                &client,
+                &id,
+                None,
+                None,
+                Some(limit),
+                Some(offset),
+                None,
+            )
+            .await
+            {
+                Ok(Some(page)) => {
+                    let items = page
+                        .get("items")
+                        .and_then(|i| i.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if items.is_empty() {
+                        break;
+                    }
+                    for item in &items {
+                        if let Some(track) = item.get("track") {
+                            let name = track.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            let uri = track.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                            let album = track
+                                .get("album")
+                                .and_then(|a| a.get("name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let artists = track
+                                .get("artists")
+                                .and_then(|a| a.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|ar| ar.get("name").and_then(|v| v.as_str()))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                })
+                                .unwrap_or_default();
+                            tracks.push(serde_json::json!({
+                                "name": name,
+                                "artists": artists,
+                                "album": album,
+                                "uri": uri,
+                            }));
+                        }
+                    }
+                    let total = page.get("total").and_then(|t| t.as_u64()).unwrap_or(0);
+                    offset += limit as u32;
+                    if offset >= total as u32 {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => return Response::from_http_error(&e, "Failed to fetch playlist items"),
+            }
+        }
+
+        if format == "csv" {
+            let mut csv_out = String::from("name,artists,album,uri\n");
+            for t in &tracks {
+                let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+                csv_out.push_str(&format!(
+                    "{},{},{},{}\n",
+                    esc(t["name"].as_str().unwrap_or("")),
+                    esc(t["artists"].as_str().unwrap_or("")),
+                    esc(t["album"].as_str().unwrap_or("")),
+                    esc(t["uri"].as_str().unwrap_or("")),
+                ));
+            }
+            Response::ok(200, serde_json::json!({ "format": "csv", "count": tracks.len(), "content": csv_out }))
+        } else {
+            Response::ok(200, serde_json::json!({ "format": "json", "count": tracks.len(), "tracks": tracks }))
+        }
+    })
+    .await
+}

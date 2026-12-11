@@ -130,4 +130,12 @@ pub enum PlaylistCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Export a playlist's tracks (JSON or CSV)
+    Export {
+        /// Playlist ID, URL, pin alias, or name
+        playlist: String,
+        /// Output format (json or csv)
+        #[arg(long, short = 'f', default_value = "json")]
+        format: String,
+    },
 }
